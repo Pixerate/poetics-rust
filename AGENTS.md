@@ -2,7 +2,7 @@
 
 The Rust adapter for [Poetics](https://github.com/Pixerate/poetics). The contract
 is that repository's ADR 0025 and `schemas/adapter-*.schema.json`; what a unit is
-in Rust is ADR 0055. Change those first if the behaviour should differ.
+in Rust is ADR 0055, and how tests are linked is ADR 0058. Change those first if the behaviour should differ.
 
 ## Commands
 
@@ -35,6 +35,7 @@ pnpm gate --only axum
 | `interface.rs` | What callers depend on |
 | `index.rs` | The batch's crates, modules and names, for resolving uses |
 | `uses.rs` | Links from one unit to others |
+| `tests.rs` | What each file's test code uses |
 | `lib.rs` | A batch from request to response |
 
 `npm/` is the npm package: a launcher that runs the program built for the machine.

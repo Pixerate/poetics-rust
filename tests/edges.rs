@@ -127,7 +127,7 @@ fn reads_crates_names_from_their_manifests() {
         std::fs::write(root.join(path), text).unwrap();
     }
     let sources = files.iter().filter(|(path, _)| path.ends_with(".rs")).map(|(path, _)| poetics_rust::protocol::RequestFile { path: (*path).to_owned(), text: None }).collect();
-    let response = poetics_rust::respond(&poetics_rust::protocol::Request { protocol: 1, root: root.to_str().unwrap().to_owned(), files: sources });
+    let response = poetics_rust::respond(&poetics_rust::protocol::Request { protocol: 1, root: root.to_str().unwrap().to_owned(), files: sources, tests: false });
     std::fs::remove_dir_all(&root).unwrap();
     let edges: Vec<&str> = response.files[2].units.as_ref().unwrap()[0].edges.iter().map(|edge| edge.to.as_str()).collect();
     assert_eq!(edges, ["ui/src/lib.rs#draw", "core/src/lib.rs#thing"]);

@@ -4,7 +4,7 @@ use crate::declarations::{Node, type_path};
 use crate::index::{Def, Found, FunctionId, Index, Member, ModuleId, Parameters, Ty, TypeId, UsePath, segments, use_paths};
 use crate::protocol::{Edge, EdgeKind, Unresolved};
 use crate::tree::bare;
-use proc_macro2::Span;
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use std::collections::{HashMap, HashSet};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
@@ -68,6 +68,39 @@ impl<'a, 'i> UseFinder<'a, 'i> {
                     }
                 }
             }
+        }
+    }
+
+    /// Reads the calls in the body of a macro's definition. It is not Rust until it is called, so only names that are
+    /// called as they stand, such as `area(` or `Pen::new(`, are read.
+    pub fn read_rules(&mut self, module: ModuleId, file: usize, tokens: TokenStream) {
+        (self.module, self.file, self.scopes) = (module, file, vec![Scope::default()]);
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        let is = |at: usize, of: char| matches!(tokens.get(at), Some(TokenTree::Punct(found)) if found.as_char() == of);
+        let mut i = 0;
+        while i < tokens.len() {
+            match &tokens[i] {
+                TokenTree::Group(group) => self.read_rules(module, file, group.stream()),
+                TokenTree::Ident(first) => {
+                    let before = i.checked_sub(1);
+                    let mut names = vec![first.clone()];
+                    while is(i + 1, ':')
+                        && is(i + 2, ':')
+                        && let Some(TokenTree::Ident(next)) = tokens.get(i + 3)
+                    {
+                        names.push(next.clone());
+                        i += 3;
+                    }
+                    let called = matches!(tokens.get(i + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+                    let whole = !before.is_some_and(|at| is(at, '.') || is(at, '$') || is(at, ':') || matches!(&tokens[at], TokenTree::Ident(word) if word == "fn"));
+                    if called && whole {
+                        let segments = names.into_iter().map(syn::PathSegment::from).collect();
+                        self.path(&syn::Path { leading_colon: None, segments }, true);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
         }
     }
 

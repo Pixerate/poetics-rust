@@ -94,7 +94,12 @@ fn a_file_that_cannot_be_read_is_an_error_and_the_rest_are_read() {
 
 #[test]
 fn a_file_missing_from_disk_is_an_error() {
-    let request = poetics_rust::protocol::Request { protocol: 1, root: "/nowhere".into(), files: vec![poetics_rust::protocol::RequestFile { path: "a.rs".into(), text: None }] };
+    let request = poetics_rust::protocol::Request {
+        protocol: 1,
+        root: "/nowhere".into(),
+        files: vec![poetics_rust::protocol::RequestFile { path: "a.rs".into(), text: None }],
+        tests: false,
+    };
     assert!(poetics_rust::respond(&request).files[0].error.as_ref().unwrap().contains("could not be read"));
 }
 

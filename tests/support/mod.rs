@@ -4,7 +4,7 @@ use poetics_rust::respond;
 
 pub fn respond_to(files: &[(&str, &str)]) -> Response {
     let files = files.iter().map(|(path, text)| RequestFile { path: (*path).to_owned(), text: Some((*text).to_owned()) }).collect();
-    respond(&Request { protocol: 1, root: "/nowhere".to_owned(), files })
+    respond(&Request { protocol: 1, root: "/nowhere".to_owned(), files, tests: false })
 }
 
 pub fn units(files: &[(&str, &str)]) -> Vec<Unit> {
@@ -39,4 +39,11 @@ fn label(kind: EdgeKind) -> &'static str {
         EdgeKind::ReferencesType => "references",
         EdgeKind::ConformsTo => "conforms",
     }
+}
+
+/// What the tests of each file that was read use, by path.
+pub fn test_uses(files: &[(&str, &str)]) -> Vec<(String, Vec<String>)> {
+    let files = files.iter().map(|(path, text)| RequestFile { path: (*path).to_owned(), text: Some((*text).to_owned()) }).collect();
+    let response = respond(&Request { protocol: 1, root: "/nowhere".to_owned(), files, tests: true });
+    response.files.into_iter().filter_map(|file| Some((file.path, file.test_uses?))).collect()
 }
