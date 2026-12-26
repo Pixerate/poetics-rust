@@ -1,0 +1,180 @@
+name: Release
+
+# Every push to main releases the version in npm/package.json, unless it is out already. A pull request
+# that touches the packaging builds and tries the package without releasing it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: [npm/**, scripts/**, src/**, Cargo.*, .github/workflows/release.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version npm/package.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          status=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$version")
+          if [ "$status" = 200 ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then build=false; else build=true; fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "v$version: release lookup $status, build $build"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: darwin, os: macos-latest, targets: "aarch64-apple-darwin x86_64-apple-darwin" }
+          # Linked with musl, a program needs nothing from the Linux it runs on.
+          - { name: linux-x64, os: ubuntu-latest, targets: x86_64-unknown-linux-musl }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        env:
+          TARGETS: ${{ matrix.targets }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          mkdir -p native
+          built=()
+          for target in $TARGETS; do
+            rustup target add "$target"
+            cargo build --release --locked --target "$target"
+            built+=("target/$target/release/poetics-rust")
+          done
+          if [ "$(uname)" = Darwin ]; then
+            lipo -create "${built[@]}" -output native/poetics-rust
+            # Apple silicon runs nothing unsigned.
+            codesign --force --sign - native/poetics-rust
+            lipo -archs native/poetics-rust
+          else
+            cp "${built[0]}" native/poetics-rust
+          fi
+          ls -l native
+          native/poetics-rust --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.name }}
+          path: native/poetics-rust
+          if-no-files-found: error
+          retention-days: 7
+
+  pack:
+    name: Pack
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v8
+        with: { path: artifacts }
+      - run: |
+          for name in darwin linux-x64 linux-arm64; do
+            # Artifacts lose the executable bit.
+            install -D -m 755 "artifacts/native-$name/poetics-rust" "npm/native/$name/poetics-rust"
+          done
+          cp LICENSE npm/
+          npm pack ./npm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: "*.tgz"
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    name: Try (${{ matrix.container || matrix.os }})
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, container: "" }
+          - { os: ubuntu-latest, container: "" }
+          # Alpine has no glibc.
+          - { os: ubuntu-latest, container: "node:24-alpine" }
+          - { os: ubuntu-24.04-arm, container: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v8
+        with: { name: package }
+      - if: ${{ !matrix.container }}
+        run: scripts/smoke.sh *.tgz
+      - if: ${{ matrix.container }}
+        run: docker run --rm -v "$PWD:/work" -w /work ${{ matrix.container }} sh -c 'apk add --no-cache bash && scripts/smoke.sh *.tgz'
+
+  release:
+    name: GitHub release
+    needs: [plan, try]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: package }
+      - run: gh release create "v$VERSION" *.tgz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+
+  publish:
+    name: Publish to npm
+    needs: [plan, release]
+    # Also runs when the release was already there, so a publish that failed is tried again.
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      && (needs.release.result == 'success' || (needs.plan.result == 'success' && needs.plan.outputs.build == 'false')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Publish the released package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          package=@poetics/adapter-rust
+          lookup() { curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$1"; }
+          if [ "$(lookup "$package/$VERSION")" = 200 ]; then echo "$package@$VERSION is on npm already."; exit 0; fi
+          if [ "$(lookup "$package")" = 404 ]; then
+            # npm only lets CI publish a package that exists.
+            echo "::warning::$package is not on npm yet. Publish the first version by hand, as RELEASING.md says."
+            exit 0
+          fi
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern '*.tgz'
+          npm publish ./*.tgz --access public

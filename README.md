@@ -10,14 +10,12 @@ You don't run it yourself. Poetics runs it, as described in
 
 ## Install
 
-There is no release yet. Build it with Rust 1.88 or later:
-
 ```bash
-cargo build --release
+npm install --save-optional @poetics/adapter-rust
 ```
 
-Put `target/release/poetics-rust` on your `PATH`, and name it in your
-repository's `.poetics/config.json`:
+It holds ready-built programs for macOS and Linux. Name it in your repository's
+`.poetics/config.json`:
 
 ```json
 {
@@ -28,6 +26,16 @@ repository's `.poetics/config.json`:
   "include": ["src/**/*.rs"]
 }
 ```
+
+### Build it yourself
+
+With Rust 1.88 or later, run:
+
+```bash
+cargo build --release
+```
+
+Then put `target/release/poetics-rust` on your `PATH`.
 
 ## What it reads
 

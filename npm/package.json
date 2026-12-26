@@ -1,0 +1,29 @@
+{
+  "name": "@poetics/adapter-rust",
+  "version": "0.1.0",
+  "description": "The Rust adapter for Poetics, prebuilt for macOS and Linux.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pixerate/poetics-rust.git",
+    "directory": "npm"
+  },
+  "bin": {
+    "poetics-rust": "bin/poetics-rust.js"
+  },
+  "files": [
+    "bin",
+    "native"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
