@@ -10,6 +10,18 @@ in Rust is ADR 0055. Change those first if the behaviour should differ.
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo build --release
+node --test npm/test/*.test.js   # the npm package's launcher
+```
+
+Releases are described in [`RELEASING.md`](RELEASING.md).
+
+The identity gate checks that records survive renames, moves, splits and merges
+in real projects. Run it in a Poetics checkout with this build on your `PATH`,
+after any change to units, hashes or fingerprints:
+
+```bash
+pnpm gate --fetch --only ripgrep
+pnpm gate --only axum
 ```
 
 ## Where things are
@@ -24,6 +36,8 @@ cargo build --release
 | `index.rs` | The batch's crates, modules and names, for resolving uses |
 | `uses.rs` | Links from one unit to others |
 | `lib.rs` | A batch from request to response |
+
+`npm/` is the npm package: a launcher that runs the program built for the machine.
 
 ## Rules
 

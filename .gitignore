@@ -1,1 +1,6 @@
 /target
+node_modules/
+npm/native/
+npm/LICENSE
+*.tgz
+.DS_Store
