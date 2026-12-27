@@ -11,6 +11,8 @@ pub struct Source {
     pub text: String,
     pub tokens: Vec<Token>,
     pub file: syn::File,
+    /// Whether items inside a macro were put in its place.
+    pub opened: bool,
 }
 
 impl Source {
@@ -21,8 +23,8 @@ impl Source {
         // A half-read file would make the units past the error look deleted, so it is reported as not read.
         let stream = TokenStream::from_str(text).map_err(|error| format!("syntax error at line {}", error.span().start().line))?;
         let mut file: syn::File = syn::parse2(stream.clone()).map_err(|error| format!("syntax error at line {}: {error}", error.span().start().line))?;
-        open_macros(&mut file.items);
-        Ok(Source { path: path.to_owned(), text: text.to_owned(), tokens: tree::tokens(stream), file })
+        let opened = open_macros(&mut file.items);
+        Ok(Source { path: path.to_owned(), text: text.to_owned(), tokens: tree::tokens(stream), file, opened })
     }
 
     pub fn trees(&self, node: &impl Spanned, omit: &[Range<usize>]) -> Vec<Tree> {
@@ -39,7 +41,9 @@ impl Source {
 }
 
 /// Puts the items written inside a macro such as `pin_project!` in its place. A macro that takes anything else is left.
-fn open_macros(items: &mut Vec<Item>) {
+/// Returns whether there was one.
+fn open_macros(items: &mut Vec<Item>) -> bool {
+    let mut opened = false;
     for mut item in std::mem::take(items) {
         match &mut item {
             Item::Macro(call) if call.ident.is_none() => {
@@ -47,18 +51,20 @@ fn open_macros(items: &mut Vec<Item>) {
                     let mut inner = inner.items;
                     open_macros(&mut inner);
                     items.extend(inner);
+                    opened = true;
                     continue;
                 }
             }
             Item::Mod(module) => {
                 if let Some((_, inner)) = &mut module.content {
-                    open_macros(inner);
+                    opened |= open_macros(inner);
                 }
             }
             _ => {}
         }
         items.push(item);
     }
+    opened
 }
 
 /// Where a node is in its file. Empty for a node with no tokens, such as absent generics.
@@ -76,6 +82,11 @@ pub fn is_test(attributes: &[Attribute]) -> bool {
         }
         path.is_ident("cfg") && attribute.parse_args::<Meta>().is_ok_and(|condition| needs_test(&condition))
     })
+}
+
+/// Whether a function is a test to run, as `#[test]`, `#[tokio::test]` and `#[rstest]` make it.
+pub fn runs_as_test(attributes: &[Attribute]) -> bool {
+    attributes.iter().any(|attribute| !attribute.path().is_ident("cfg") && attribute.path().segments.last().is_some_and(|last| last.ident.to_string().contains("test")))
 }
 
 fn needs_test(condition: &Meta) -> bool {

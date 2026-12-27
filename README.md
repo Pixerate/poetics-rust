@@ -48,6 +48,8 @@ Then put `target/release/poetics-rust` on your `PATH`.
 - **Links** come from the source alone, following modules, `use` and the types it
   states. One is reported only when one unit can be meant; anything else is listed
   as unresolved, with the reason.
+- **Tests** are not units, but Poetics can ask what they use, to link each unit to the
+  tests that cover it. That includes tests in the same file as the code.
 - **Macros** are not expanded. Items written inside one such as `pin_project!`
   are read, and so are the arguments of ones like `format!`. Items that a macro
   makes are not seen.

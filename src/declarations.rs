@@ -103,6 +103,7 @@ pub struct Declaration<'a> {
     pub module: Vec<String>,
     /// The name of its unit, such as `Canvas::draw`.
     pub unit: String,
+    pub test: bool,
 }
 
 /// An `impl` block, for what it adds to its type.
@@ -122,58 +123,89 @@ pub struct FileDeclarations<'a> {
     pub modules: Vec<Vec<String>>,
     /// Constants and statics, which are not units but hide other files' items of the same name.
     pub values: Vec<(Vec<String>, String)>,
+    /// Whether test code calls a macro among its items, which may make tests.
+    pub test_macros: bool,
+    /// Macros defined in test code, whose bodies are the tests where they are called.
+    pub test_rules: Vec<(Vec<String>, &'a syn::Macro)>,
 }
 
+/// The declarations outside test code.
 pub fn scan(source: &Source) -> FileDeclarations<'_> {
     let mut found = FileDeclarations::default();
     if !is_test(&source.file.attrs) {
-        Scanner { source, found: &mut found }.items(&source.file.items, &mut Vec::new());
+        Scanner { source, found: &mut found, tests: false, in_test: false }.items(&source.file.items, &mut Vec::new());
     }
+    found
+}
+
+/// Every declaration, each marked with whether it is test code. `all` says that the whole file is.
+pub fn scan_tests(source: &Source, all: bool) -> FileDeclarations<'_> {
+    let mut found = FileDeclarations::default();
+    Scanner { source, found: &mut found, tests: true, in_test: all || is_test(&source.file.attrs) }.items(&source.file.items, &mut Vec::new());
     found
 }
 
 struct Scanner<'a, 'b> {
     source: &'a Source,
     found: &'b mut FileDeclarations<'a>,
+    /// Whether test code is read too.
+    tests: bool,
+    in_test: bool,
 }
 
 impl<'a> Scanner<'a, '_> {
+    fn wants(&self, attributes: &[Attribute]) -> bool {
+        self.tests || !is_test(attributes)
+    }
+
+    /// Reads the inside of something with these attributes.
+    fn inside(&mut self, attributes: &[Attribute], read: impl FnOnce(&mut Self)) {
+        let before = self.in_test;
+        self.in_test |= is_test(attributes);
+        read(self);
+        self.in_test = before;
+    }
+
     fn items(&mut self, items: &'a [Item], module: &mut Vec<String>) {
         for item in items {
             match item {
-                Item::Fn(node) if !is_test(&node.attrs) => self.add(Node::Function(node), module),
-                Item::Struct(node) if !is_test(&node.attrs) => self.add(Node::Struct(node), module),
-                Item::Enum(node) if !is_test(&node.attrs) => self.add(Node::Enum(node), module),
-                Item::Union(node) if !is_test(&node.attrs) => self.add(Node::Union(node), module),
-                Item::Type(node) if !is_test(&node.attrs) => self.add(Node::Alias(node), module),
-                Item::Trait(node) if !is_test(&node.attrs) => {
+                Item::Fn(node) if self.wants(&node.attrs) => self.add(Node::Function(node), module),
+                Item::Struct(node) if self.wants(&node.attrs) => self.add(Node::Struct(node), module),
+                Item::Enum(node) if self.wants(&node.attrs) => self.add(Node::Enum(node), module),
+                Item::Union(node) if self.wants(&node.attrs) => self.add(Node::Union(node), module),
+                Item::Type(node) if self.wants(&node.attrs) => self.add(Node::Alias(node), module),
+                Item::Trait(node) if self.wants(&node.attrs) => {
                     self.add(Node::Trait(node), module);
-                    for member in &node.items {
-                        if let TraitItem::Fn(method) = member
-                            && method.default.is_some()
-                        {
-                            let name = format!("{}::{}", bare(&node.ident), bare(&method.sig.ident));
-                            self.declare(Node::Provided(method, node), module, name);
+                    self.inside(&node.attrs, |scanner| {
+                        for member in &node.items {
+                            if let TraitItem::Fn(method) = member
+                                && method.default.is_some()
+                            {
+                                let name = format!("{}::{}", bare(&node.ident), bare(&method.sig.ident));
+                                scanner.declare(Node::Provided(method, node), module, name);
+                            }
                         }
-                    }
+                    });
                 }
-                Item::Impl(node) if !is_test(&node.attrs) => self.implementation(node, module),
-                Item::Mod(node) if !is_test(&node.attrs) => {
+                Item::Impl(node) if self.wants(&node.attrs) => self.inside(&node.attrs, |scanner| scanner.implementation(node, module)),
+                Item::Mod(node) if self.wants(&node.attrs) => {
                     if let Some((_, items)) = &node.content {
                         module.push(bare(&node.ident));
                         self.found.modules.push(module.clone());
-                        self.items(items, module);
+                        self.inside(&node.attrs, |scanner| scanner.items(items, module));
                         module.pop();
                     }
                 }
-                Item::Use(node) if !is_test(&node.attrs) => self.found.uses.push((module.clone(), node)),
-                Item::ExternCrate(node) if !is_test(&node.attrs) => {
+                Item::Use(node) if self.wants(&node.attrs) => self.found.uses.push((module.clone(), node)),
+                Item::ExternCrate(node) if self.wants(&node.attrs) => {
                     let name = bare(&node.ident);
                     let new = node.rename.as_ref().map_or_else(|| name.clone(), |(_, new)| bare(new));
                     self.found.crates.push((module.clone(), new, name));
                 }
                 Item::Const(node) => self.found.values.push((module.clone(), bare(&node.ident))),
                 Item::Static(node) => self.found.values.push((module.clone(), bare(&node.ident))),
+                Item::Macro(node) if node.ident.is_none() => self.found.test_macros |= self.in_test,
+                Item::Macro(node) if node.ident.is_some() && (self.in_test || is_test(&node.attrs)) => self.found.test_rules.push((module.clone(), &node.mac)),
                 _ => {}
             }
         }
@@ -185,14 +217,14 @@ impl<'a> Scanner<'a, '_> {
 
     fn declare(&mut self, node: Node<'a>, module: &[String], name: String) {
         let unit = module.iter().cloned().chain([name]).collect::<Vec<_>>().join("::");
-        self.found.declarations.push(Declaration { node, module: module.to_vec(), unit });
+        self.found.declarations.push(Declaration { node, module: module.to_vec(), unit, test: self.in_test || is_test(node.attributes()) });
     }
 
     fn implementation(&mut self, node: &'a ItemImpl, module: &[String]) {
         let prefix = self.prefix(node);
         for member in &node.items {
             if let ImplItem::Fn(method) = member
-                && !is_test(&method.attrs)
+                && self.wants(&method.attrs)
             {
                 self.declare(Node::Method(method, node), module, format!("{prefix}::{}", bare(&method.sig.ident)));
             }

@@ -6,6 +6,9 @@ pub struct Request {
     pub protocol: u32,
     pub root: String,
     pub files: Vec<RequestFile>,
+    /// Whether to say what each file's tests use as well (Poetics ADR 0058).
+    #[serde(default)]
+    pub tests: bool,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +40,9 @@ pub struct ResponseFile {
     pub units: Option<Vec<Unit>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The units this file's test code uses, sorted. Only when the request asks, and then on every file that was read.
+    #[serde(rename = "testUses", skip_serializing_if = "Option::is_none")]
+    pub test_uses: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Debug)]

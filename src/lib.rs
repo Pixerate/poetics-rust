@@ -4,6 +4,7 @@ mod index;
 mod interface;
 pub mod protocol;
 mod source;
+mod tests;
 mod tree;
 mod uses;
 
@@ -12,7 +13,7 @@ use index::{Def, Index, Ty};
 use interface::sorted;
 use protocol::{Identity, Request, Response, ResponseFile, Unit};
 use source::{Source, documentation, is_doc, range};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use tree::{Tree, normalise, slice};
 
@@ -39,10 +40,16 @@ pub fn respond(request: &Request) -> Response {
             }
             Err(error) => (None, Some(error)),
         };
-        files.push(ResponseFile { path: file.path.clone(), units, error });
+        files.push(ResponseFile { path: file.path.clone(), units, error, test_uses: None });
     }
-    for (place, units) in places.into_iter().zip(units(&request.root, &sources)) {
-        files[place].units = Some(units);
+    for (place, units) in places.iter().zip(units(&request.root, &sources)) {
+        files[*place].units = Some(units);
+    }
+    if request.tests {
+        let known: HashSet<String> = files.iter().flat_map(|file| file.units.iter().flatten()).map(|unit| unit.key.clone()).collect();
+        for (place, uses) in places.iter().zip(tests::uses(&request.root, &sources, &known)) {
+            files[*place].test_uses = Some(uses);
+        }
     }
     Response { protocol: PROTOCOL, adapter: Identity { name: NAME, version: VERSION, rules: RULES }, files }
 }
@@ -54,8 +61,8 @@ struct Draft {
     declarations: Vec<usize>,
 }
 
-fn units(root: &str, sources: &[Source]) -> Vec<Vec<Unit>> {
-    let found: Vec<FileDeclarations> = sources.iter().map(scan).collect();
+/// The units of a batch, and for each file which unit each declaration belongs to.
+fn drafts(found: &[FileDeclarations]) -> (Vec<Draft>, Vec<Vec<usize>>) {
     let mut drafts: Vec<Draft> = Vec::new();
     let mut unit_of: Vec<Vec<usize>> = Vec::new();
     for (file, declared) in found.iter().enumerate() {
@@ -72,7 +79,17 @@ fn units(root: &str, sources: &[Source]) -> Vec<Vec<Unit>> {
         }
         unit_of.push(of_file);
     }
-    let keys: Vec<String> = drafts.iter().map(|draft| format!("{}#{}", sources[draft.file].path, draft.name)).collect();
+    (drafts, unit_of)
+}
+
+fn keys(sources: &[Source], drafts: &[Draft]) -> Vec<String> {
+    drafts.iter().map(|draft| format!("{}#{}", sources[draft.file].path, draft.name)).collect()
+}
+
+fn units(root: &str, sources: &[Source]) -> Vec<Vec<Unit>> {
+    let found: Vec<FileDeclarations> = sources.iter().map(scan).collect();
+    let (drafts, unit_of) = drafts(&found);
+    let keys = keys(sources, &drafts);
     let (index, defs, implemented) = Index::new(root, sources, &found, &unit_of);
 
     // What other blocks in the batch say of each type: the traits it has.

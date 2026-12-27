@@ -98,6 +98,8 @@ pub struct Index<'a> {
     renamed: HashMap<ModuleId, HashMap<String, String>>,
     /// Units' methods by name, for telling an unknown call from one that cannot be to a unit.
     methods: HashMap<String, Vec<FunctionId>>,
+    /// The module each file is.
+    tops: Vec<ModuleId>,
     lookups: RefCell<Lookups>,
 }
 
@@ -135,6 +137,7 @@ impl<'a> Index<'a> {
             crates: HashMap::new(),
             renamed: HashMap::new(),
             methods: HashMap::new(),
+            tops: Vec::new(),
             lookups: RefCell::default(),
         };
         let tops = index.place(root, sources);
@@ -240,6 +243,7 @@ impl<'a> Index<'a> {
         }
         // Some of these were made before every name was known.
         index.lookups.take();
+        index.tops = tops;
         (index, defs, implemented)
     }
 
@@ -298,6 +302,11 @@ impl<'a> Index<'a> {
             self.modules[at].children.insert(name.clone(), id);
             id
         })
+    }
+
+    /// An inline module of a file.
+    pub fn module_in(&self, file: usize, path: &[String]) -> Option<ModuleId> {
+        path.iter().try_fold(self.tops[file], |at, name| self.modules[at].children.get(name).copied())
     }
 
     /// What `path` stands for in `module`. `value` prefers a function to a type of the same name, as a call does.
